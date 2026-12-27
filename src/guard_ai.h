@@ -5,6 +5,10 @@
 extern "C" {
 #endif
 
+#define AI_GUARD_MAX_HP 100
+#define AI_GUARD_COVER_HIT_THRESHOLD 2
+#define AI_GUARD_COVER_HP_THRESHOLD 50
+
 typedef enum {
     AI_STATE_PATROL = 0,
     AI_STATE_INVESTIGATE,
@@ -18,6 +22,9 @@ typedef struct {
     float y;
     float z;
 
+    float target_x;
+    float target_z;
+
     float cover_x;
     float cover_y;
     float cover_z;
@@ -25,25 +32,33 @@ typedef struct {
     int hp;
     int max_hp;
     int hits;
-    int cover_hit_threshold; /* Standard: 2 hits */
+    int shots_fired;
 
     float speed;
     float aim_yaw;
 
     AIState state;
 
+    /* State-timere */
+    float patrol_dir;
+    float investigate_timer;
+    float alert_timer;
+    float flinch_timer;
+    float fire_cooldown;
+
     /* Cover & peek-and-fire cyklus */
     float cover_timer;
     float peek_timer;
-    float fire_cooldown;
-    float flinch_timer;
-    int peek_dir;     /* -1 eller +1 */
-    int is_peeking;   /* 0 eller 1 */
+    float cover_offset;
+    float peek_offset;
+    int peek_dir;     /* -1 = venstre, +1 = højre */
+    int is_peeking;   /* 0 = gemt bag dækning, 1 = kigger frem/skyder */
 } AIGuard;
 
 void ai_guard_init(AIGuard *guard, float x, float z, float cover_x, float cover_z);
 void ai_guard_reset(AIGuard *guard);
-void ai_guard_apply_damage(AIGuard *guard, int damage);
+void ai_guard_damage(AIGuard *guard, int amount);
+void ai_guard_set_investigate(AIGuard *guard, float x, float z, float duration);
 void ai_guard_update(
     AIGuard *guard,
     float dt,
