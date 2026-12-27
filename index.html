@@ -56,17 +56,17 @@
       margin: 10px auto 16px;
       padding: 0 10px;
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 8px;
     }
     button {
-      padding: 12px;
+      padding: 12px 8px;
       border: 1px solid #32445a;
       border-radius: 10px;
       background: var(--panel);
       color: var(--text);
       font-weight: 600;
-      font-size: 14px;
+      font-size: 13px;
     }
     button:active { transform: scale(0.98); }
     .hint {
@@ -92,11 +92,12 @@
   <canvas id="sim" width="720" height="390"></canvas>
 
   <div class="controls">
+    <button id="shotBtn">Varselsskud</button>
     <button id="hitBtn">Skyd vagt (-35 HP)</button>
     <button id="resetBtn">Reset runde</button>
   </div>
   <p class="hint">
-    Træk den blå spiller ind i vagtens <strong>synskegle (FOV)</strong> for at udløse <strong>ALERT</strong>. Efter <strong>2 hits</strong> (HP &le; 50) søger den <strong>COVER</strong> og kører <strong>peek-and-fire</strong> bag kassen.
+    Klassisk vagt: 76° FOV-kegle (430 px) + lille nærhedssensor (55 px) + lyd-<code>INVESTIGATE</code>. <strong>2 hits</strong> (HP &le; 50) sender ham i <code>COVER</code> med <strong>peek-and-fire</strong>.
   </p>
 
   <script>
@@ -107,12 +108,12 @@
     const hitsBadge = document.getElementById("hitsBadge");
 
     const coverBox = { x: 330, y: 150, w: 70, h: 90 };
-    const player = { x: 120, y: 200, r: 14, dragging: false };
+    const player = { x: 85, y: 200, r: 14, dragging: false };
     const tracers = [];
 
     const waypoints = [
       { x: 560, y: 95 },
-      { x: 635, y: 195 },
+      { x: 645, y: 195 },
       { x: 560, y: 300 },
       { x: 495, y: 195 }
     ];
@@ -130,23 +131,24 @@
         r: 15,
         hp: 100,
         hits: 0,
-        speed: 95,
+        speed: 92,
         state: "PATROL",
         wpIndex: 1,
         scanTime: 0,
         aimAngle: Math.PI,
-        fovHalf: (38 * Math.PI) / 180,
-        viewRange: 390,
+        fovHalf: (38 * Math.PI) / 180,   // ~76° klassisk kegle
+        viewRange: 430,                   // balanceret rækkevidde
+        senseRadius: 55,                  // klassisk nærhedszone
         lastSeenX: player.x,
         lastSeenY: player.y,
         investigateTimer: 0,
         coverX: coverBox.x + coverBox.w + 34,
         coverY: coverBox.y + coverBox.h * 0.5,
-        coverTimer: 2.2,
+        coverTimer: 2.0,
         peekTimer: 0,
         peekDir: -1,
         isPeeking: false,
-        fireCooldown: 0.4
+        fireCooldown: 0.35
       };
     }
 
@@ -187,8 +189,9 @@
       const dx = p.x - g.x;
       const dy = p.y - g.y;
       const dist = Math.hypot(dx, dy);
-      if (dist > g.viewRange) return false;
       if (!hasLOS(g, p)) return false;
+      if (dist <= g.senseRadius) return true;
+      if (dist > g.viewRange) return false;
       const angleToPlayer = Math.atan2(dy, dx);
       const diff = Math.abs(normalizeAngle(angleToPlayer - g.aimAngle));
       return diff <= g.fovHalf;
@@ -196,6 +199,16 @@
 
     function fireTracer(from, to) {
       tracers.push({ x1: from.x, y1: from.y, x2: to.x, y2: to.y, life: 0.18 });
+    }
+
+    function hearShot() {
+      if (guard.state === "DEAD") return;
+      guard.lastSeenX = player.x;
+      guard.lastSeenY = player.y;
+      guard.investigateTimer = 4.0;
+      if (guard.state === "PATROL") {
+        guard.state = "INVESTIGATE";
+      }
     }
 
     function damageGuard(amount = 35) {
@@ -211,7 +224,7 @@
       } else if (guard.hits >= 2 || guard.hp <= 50) {
         if (guard.state !== "COVER") {
           guard.state = "COVER";
-          guard.coverTimer = 1.9;
+          guard.coverTimer = 1.8;
           guard.peekTimer = 0;
           guard.isPeeking = false;
         }
@@ -249,13 +262,13 @@
         if (dist < 10) {
           guard.wpIndex = (guard.wpIndex + 1) % waypoints.length;
         } else {
-          guard.x += (dx / dist) * guard.speed * 0.58 * dt;
-          guard.y += (dy / dist) * guard.speed * 0.58 * dt;
+          guard.x += (dx / dist) * guard.speed * 0.55 * dt;
+          guard.y += (dy / dist) * guard.speed * 0.55 * dt;
         }
 
         const moveAngle = Math.atan2(dy, dx);
-        const sweep = Math.sin(guard.scanTime * 2.1) * 0.65;
-        guard.aimAngle = turnToward(guard.aimAngle, normalizeAngle(moveAngle + sweep), 4.2, dt);
+        const sweep = Math.sin(guard.scanTime * 2.0) * 0.65;
+        guard.aimAngle = turnToward(guard.aimAngle, normalizeAngle(moveAngle + sweep), 4.0, dt);
 
         if (seen) {
           guard.lastSeenX = player.x;
@@ -267,13 +280,13 @@
         const dy = guard.lastSeenY - guard.y;
         const dist = Math.hypot(dx, dy);
 
-        if (dist > 14) {
+        if (dist > 22) {
           guard.x += (dx / dist) * guard.speed * 0.72 * dt;
           guard.y += (dy / dist) * guard.speed * 0.72 * dt;
           guard.aimAngle = turnToward(guard.aimAngle, Math.atan2(dy, dx), 5.0, dt);
         } else {
           guard.scanTime += dt;
-          guard.aimAngle = normalizeAngle(Math.PI + Math.sin(guard.scanTime * 3.5) * 0.9);
+          guard.aimAngle = normalizeAngle(Math.atan2(dyP, dxP) + Math.sin(guard.scanTime * 3.5) * 0.8);
           guard.investigateTimer -= dt;
           if (guard.investigateTimer <= 0) {
             guard.state = "PATROL";
@@ -299,7 +312,7 @@
             guard.fireCooldown = 0.85;
           }
         } else {
-          guard.investigateTimer = 3.0;
+          guard.investigateTimer = 3.2;
           guard.state = "INVESTIGATE";
         }
       } else if (guard.state === "COVER") {
@@ -329,14 +342,14 @@
 
             if (los && guard.fireCooldown <= 0) {
               fireTracer(guard, player);
-              guard.fireCooldown = 0.7;
+              guard.fireCooldown = 0.72;
             }
 
             guard.peekTimer -= dt;
             if (guard.peekTimer <= 0) {
               guard.isPeeking = false;
               guard.peekDir *= -1;
-              guard.coverTimer = 2.1 + Math.random() * 1.1;
+              guard.coverTimer = 2.0 + Math.random() * 1.0;
             }
           } else {
             guard.y += (guard.coverY - guard.y) * Math.min(1, dt * 6);
@@ -346,49 +359,75 @@
       }
     }
 
+    function drawFOVCone() {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(guard.x, guard.y);
+      ctx.arc(
+        guard.x,
+        guard.y,
+        guard.viewRange,
+        guard.aimAngle - guard.fovHalf,
+        guard.aimAngle + guard.fovHalf
+      );
+      ctx.closePath();
+
+      ctx.rect(0, 0, canvas.width, canvas.height);
+      ctx.clip("evenodd");
+
+      ctx.beginPath();
+      ctx.moveTo(guard.x, guard.y);
+      ctx.arc(
+        guard.x,
+        guard.y,
+        guard.viewRange,
+        guard.aimAngle - guard.fovHalf,
+        guard.aimAngle + guard.fovHalf
+      );
+      ctx.closePath();
+      ctx.fillStyle =
+        guard.state === "ALERT"
+          ? "rgba(251, 191, 36, 0.18)"
+          : guard.state === "INVESTIGATE"
+          ? "rgba(96, 165, 250, 0.16)"
+          : guard.state === "COVER"
+          ? "rgba(249, 115, 22, 0.15)"
+          : "rgba(52, 211, 153, 0.14)";
+      ctx.fill();
+      ctx.restore();
+
+      // Nærhedszone
+      ctx.beginPath();
+      ctx.arc(guard.x, guard.y, guard.senseRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+      ctx.setLineDash([3, 5]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     function draw() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // Patruljerute (svag)
       ctx.beginPath();
       waypoints.forEach((wp, i) => {
         if (i === 0) ctx.moveTo(wp.x, wp.y);
         else ctx.lineTo(wp.x, wp.y);
       });
       ctx.closePath();
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
       ctx.setLineDash([4, 6]);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Dækningskasse
+      if (guard.state !== "DEAD") {
+        drawFOVCone();
+      }
+
       ctx.fillStyle = "#334155";
       ctx.fillRect(coverBox.x, coverBox.y, coverBox.w, coverBox.h);
       ctx.strokeStyle = "#64748b";
       ctx.strokeRect(coverBox.x, coverBox.y, coverBox.w, coverBox.h);
 
-      // Synskegle (FOV-sensor)
-      if (guard.state !== "DEAD") {
-        ctx.beginPath();
-        ctx.moveTo(guard.x, guard.y);
-        ctx.arc(
-          guard.x,
-          guard.y,
-          guard.viewRange,
-          guard.aimAngle - guard.fovHalf,
-          guard.aimAngle + guard.fovHalf
-        );
-        ctx.closePath();
-        ctx.fillStyle =
-          guard.state === "ALERT"
-            ? "rgba(251, 191, 36, 0.16)"
-            : guard.state === "COVER"
-            ? "rgba(249, 115, 22, 0.14)"
-            : "rgba(52, 211, 153, 0.12)";
-        ctx.fill();
-      }
-
-      // Skud-tracers
       for (let i = tracers.length - 1; i >= 0; i--) {
         const t = tracers[i];
         ctx.beginPath();
@@ -402,13 +441,11 @@
         if (t.life <= 0) tracers.splice(i, 1);
       }
 
-      // Spiller
       ctx.beginPath();
       ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
       ctx.fillStyle = "#38bdf8";
       ctx.fill();
 
-      // Vagt
       const colors = {
         PATROL: "#34d399",
         INVESTIGATE: "#60a5fa",
@@ -421,13 +458,12 @@
       ctx.fillStyle = colors[guard.state] || "#e6edf3";
       ctx.fill();
 
-      // Blikretning
       if (guard.state !== "DEAD") {
         ctx.beginPath();
         ctx.moveTo(guard.x, guard.y);
         ctx.lineTo(
-          guard.x + Math.cos(guard.aimAngle) * 30,
-          guard.y + Math.sin(guard.aimAngle) * 30
+          guard.x + Math.cos(guard.aimAngle) * 32,
+          guard.y + Math.sin(guard.aimAngle) * 32
         );
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 2.2;
@@ -465,6 +501,7 @@
     canvas.addEventListener("pointerup", () => { player.dragging = false; });
     canvas.addEventListener("pointercancel", () => { player.dragging = false; });
 
+    document.getElementById("shotBtn").addEventListener("click", hearShot);
     document.getElementById("hitBtn").addEventListener("click", () => damageGuard(35));
     document.getElementById("resetBtn").addEventListener("click", () => {
       guard = createGuard();
