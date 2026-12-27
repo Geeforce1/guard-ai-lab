@@ -10,10 +10,6 @@
       --panel: #17202b;
       --text: #e6edf3;
       --muted: #9fb0c3;
-      --accent: #38bdf8;
-      --danger: #f87171;
-      --warn: #fbbf24;
-      --ok: #34d399;
     }
     * { box-sizing: border-box; touch-action: none; }
     body {
@@ -46,7 +42,8 @@
     canvas {
       width: 100%;
       max-width: 720px;
-      height: 390px;
+      aspect-ratio: 720 / 390;
+      height: auto;
       margin: 10px auto 0;
       display: block;
       background: #101822;
@@ -99,7 +96,7 @@
     <button id="resetBtn">Reset runde</button>
   </div>
   <p class="hint">
-    Træk den blå spiller rundt på banen. Vagten går i <strong>ALERT</strong> ved syn/skud, søger <strong>COVER</strong> efter <strong>2 hits</strong> (HP &le; 50), og kører derefter en <strong>peek-and-fire</strong>-cyklus bag kassen indtil <strong>DEAD</strong>.
+    Træk den blå spiller ind i vagtens <strong>synskegle (FOV)</strong> for at udløse <strong>ALERT</strong>. Efter <strong>2 hits</strong> (HP &le; 50) søger den <strong>COVER</strong> og kører <strong>peek-and-fire</strong> bag kassen.
   </p>
 
   <script>
@@ -109,28 +106,47 @@
     const hpBadge = document.getElementById("hpBadge");
     const hitsBadge = document.getElementById("hitsBadge");
 
-    const coverBox = { x: 330, y: 155, w: 70, h: 80 };
+    const coverBox = { x: 330, y: 150, w: 70, h: 90 };
     const player = { x: 120, y: 200, r: 14, dragging: false };
     const tracers = [];
 
+    const waypoints = [
+      { x: 560, y: 95 },
+      { x: 635, y: 195 },
+      { x: 560, y: 300 },
+      { x: 495, y: 195 }
+    ];
+
+    function normalizeAngle(a) {
+      while (a > Math.PI) a -= Math.PI * 2;
+      while (a < -Math.PI) a += Math.PI * 2;
+      return a;
+    }
+
     function createGuard() {
       return {
-        x: 540,
-        y: 195,
+        x: waypoints[0].x,
+        y: waypoints[0].y,
         r: 15,
         hp: 100,
         hits: 0,
         speed: 95,
         state: "PATROL",
-        patrolDir: -1,
-        coverX: coverBox.x + coverBox.w + 26,
-        coverZ: coverBox.y + coverBox.h * 0.5,
-        coverTimer: 2.5,
+        wpIndex: 1,
+        scanTime: 0,
+        aimAngle: Math.PI,
+        fovHalf: (38 * Math.PI) / 180,
+        viewRange: 390,
+        lastSeenX: player.x,
+        lastSeenY: player.y,
+        investigateTimer: 0,
+        coverX: coverBox.x + coverBox.w + 34,
+        coverY: coverBox.y + coverBox.h * 0.5,
+        coverTimer: 2.2,
         peekTimer: 0,
         peekDir: -1,
         isPeeking: false,
-        fireCooldown: 0.4,
-        aimAngle: Math.PI
+        fireCooldown: 0.4
       };
     }
 
@@ -167,6 +183,17 @@
       return !segmentIntersectsAABB(a.x, a.y, b.x, b.y, coverBox);
     }
 
+    function canSeePlayer(g, p) {
+      const dx = p.x - g.x;
+      const dy = p.y - g.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > g.viewRange) return false;
+      if (!hasLOS(g, p)) return false;
+      const angleToPlayer = Math.atan2(dy, dx);
+      const diff = Math.abs(normalizeAngle(angleToPlayer - g.aimAngle));
+      return diff <= g.fovHalf;
+    }
+
     function fireTracer(from, to) {
       tracers.push({ x1: from.x, y1: from.y, x2: to.x, y2: to.y, life: 0.18 });
     }
@@ -175,21 +202,30 @@
       if (guard.state === "DEAD") return;
       guard.hp = Math.max(0, guard.hp - amount);
       guard.hits += 1;
+      guard.lastSeenX = player.x;
+      guard.lastSeenY = player.y;
 
       if (guard.hp <= 0) {
         guard.state = "DEAD";
         guard.isPeeking = false;
       } else if (guard.hits >= 2 || guard.hp <= 50) {
-        // 2-hits-regel: søg dækning efter andet hit
         if (guard.state !== "COVER") {
           guard.state = "COVER";
-          guard.coverTimer = 2.2;
+          guard.coverTimer = 1.9;
           guard.peekTimer = 0;
           guard.isPeeking = false;
         }
       } else {
         guard.state = "ALERT";
+        guard.aimAngle = Math.atan2(player.y - guard.y, player.x - guard.x);
       }
+    }
+
+    function turnToward(current, target, rate, dt) {
+      const diff = normalizeAngle(target - current);
+      const maxStep = rate * dt;
+      if (Math.abs(diff) <= maxStep) return target;
+      return normalizeAngle(current + Math.sign(diff) * maxStep);
     }
 
     function updateGuard(dt) {
@@ -199,50 +235,83 @@
       const dyP = player.y - guard.y;
       const distP = Math.hypot(dxP, dyP);
       const los = hasLOS(guard, player);
+      const seen = canSeePlayer(guard, player);
 
       guard.fireCooldown = Math.max(0, guard.fireCooldown - dt);
 
       if (guard.state === "PATROL") {
-        guard.y += guard.patrolDir * guard.speed * 0.55 * dt;
-        if (guard.y < 70) guard.patrolDir = 1;
-        if (guard.y > canvas.height - 70) guard.patrolDir = -1;
-        guard.aimAngle = Math.PI;
+        guard.scanTime += dt;
+        const wp = waypoints[guard.wpIndex];
+        const dx = wp.x - guard.x;
+        const dy = wp.y - guard.y;
+        const dist = Math.hypot(dx, dy);
 
-        if (los && distP < 360) {
+        if (dist < 10) {
+          guard.wpIndex = (guard.wpIndex + 1) % waypoints.length;
+        } else {
+          guard.x += (dx / dist) * guard.speed * 0.58 * dt;
+          guard.y += (dy / dist) * guard.speed * 0.58 * dt;
+        }
+
+        const moveAngle = Math.atan2(dy, dx);
+        const sweep = Math.sin(guard.scanTime * 2.1) * 0.65;
+        guard.aimAngle = turnToward(guard.aimAngle, normalizeAngle(moveAngle + sweep), 4.2, dt);
+
+        if (seen) {
+          guard.lastSeenX = player.x;
+          guard.lastSeenY = player.y;
+          guard.state = "ALERT";
+        }
+      } else if (guard.state === "INVESTIGATE") {
+        const dx = guard.lastSeenX - guard.x;
+        const dy = guard.lastSeenY - guard.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (dist > 14) {
+          guard.x += (dx / dist) * guard.speed * 0.72 * dt;
+          guard.y += (dy / dist) * guard.speed * 0.72 * dt;
+          guard.aimAngle = turnToward(guard.aimAngle, Math.atan2(dy, dx), 5.0, dt);
+        } else {
+          guard.scanTime += dt;
+          guard.aimAngle = normalizeAngle(Math.PI + Math.sin(guard.scanTime * 3.5) * 0.9);
+          guard.investigateTimer -= dt;
+          if (guard.investigateTimer <= 0) {
+            guard.state = "PATROL";
+          }
+        }
+
+        if (seen) {
           guard.state = "ALERT";
         }
       } else if (guard.state === "ALERT") {
-        guard.aimAngle = Math.atan2(dyP, dxP);
-        if (distP > 230 || !los) {
-          const step = Math.min(distP, guard.speed * 0.75 * dt);
-          const nx = guard.x + (dxP / (distP || 1)) * step;
-          const ny = guard.y + (dyP / (distP || 1)) * step;
-          if (!segmentIntersectsAABB(guard.x, guard.y, nx, ny, {
-            x: coverBox.x - guard.r,
-            y: coverBox.y - guard.r,
-            w: coverBox.w + guard.r * 2,
-            h: coverBox.h + guard.r * 2
-          })) {
-            guard.x = nx;
-            guard.y = ny;
+        const targetAngle = Math.atan2(dyP, dxP);
+        guard.aimAngle = turnToward(guard.aimAngle, targetAngle, 7.5, dt);
+
+        if (seen) {
+          guard.lastSeenX = player.x;
+          guard.lastSeenY = player.y;
+          if (distP > 250) {
+            guard.x += (dxP / distP) * guard.speed * 0.65 * dt;
+            guard.y += (dyP / distP) * guard.speed * 0.65 * dt;
           }
-        }
-        if (los && guard.fireCooldown <= 0) {
-          fireTracer(guard, player);
-          guard.fireCooldown = 0.9;
+          if (guard.fireCooldown <= 0) {
+            fireTracer(guard, player);
+            guard.fireCooldown = 0.85;
+          }
+        } else {
+          guard.investigateTimer = 3.0;
+          guard.state = "INVESTIGATE";
         }
       } else if (guard.state === "COVER") {
         const dxC = guard.coverX - guard.x;
-        const dzC = guard.coverZ - guard.z;
-        const distC = Math.hypot(dxC, dzC);
+        const dyC = guard.coverY - guard.y;
+        const distC = Math.hypot(dxC, dyC);
 
-        // 1. Flyt ind bag dækningspunktet
-        if (distC > 6 && !guard.isPeeking) {
-          guard.x += (dxC / distC) * guard.speed * dt;
-          guard.z += (dzC / distC) * guard.speed * dt;
-          guard.aimAngle = Math.atan2(dyP, dxP);
+        if (distC > 8 && !guard.isPeeking) {
+          guard.x += (dxC / distC) * guard.speed * 1.05 * dt;
+          guard.y += (dyC / distC) * guard.speed * 1.05 * dt;
+          guard.aimAngle = turnToward(guard.aimAngle, Math.atan2(dyP, dxP), 6.0, dt);
         } else {
-          // 2. Peek-and-fire-cyklus så vagten ikke sidder fast bag kassen
           guard.coverTimer -= dt;
 
           if (!guard.isPeeking && guard.coverTimer <= 0) {
@@ -251,33 +320,28 @@
             guard.fireCooldown = 0.2;
           } else if (guard.isPeeking) {
             const peekY = Math.max(
-              50,
-              Math.min(canvas.height - 50, guard.coverZ + guard.peekDir * 58)
+              52,
+              Math.min(canvas.height - 52, guard.coverY + guard.peekDir * 68)
             );
             guard.y += (peekY - guard.y) * Math.min(1, dt * 7);
-            guard.aimAngle = Math.atan2(player.y - guard.y, player.x - guard.x);
+            const aimTarget = Math.atan2(player.y - guard.y, player.x - guard.x);
+            guard.aimAngle = turnToward(guard.aimAngle, aimTarget, 9.0, dt);
 
-            if (hasLOS(guard, player) && guard.fireCooldown <= 0) {
+            if (los && guard.fireCooldown <= 0) {
               fireTracer(guard, player);
-              guard.fireCooldown = 0.75;
+              guard.fireCooldown = 0.7;
             }
 
             guard.peekTimer -= dt;
             if (guard.peekTimer <= 0) {
               guard.isPeeking = false;
               guard.peekDir *= -1;
-              guard.coverTimer = 2.2 + Math.random() * 1.1;
+              guard.coverTimer = 2.1 + Math.random() * 1.1;
             }
           } else {
-            // Gemt bag kassen: glid roligt tilbage til midten af dækningen
-            guard.y += (guard.coverZ - guard.y) * Math.min(1, dt * 6);
-            guard.aimAngle = Math.atan2(dyP, dxP);
+            guard.y += (guard.coverY - guard.y) * Math.min(1, dt * 6);
+            guard.aimAngle = turnToward(guard.aimAngle, Math.atan2(dyP, dxP), 4.0, dt);
           }
-        }
-
-        // Hvis spilleren presser helt tæt på uden LOS, gå kort i ALERT
-        if (distP < 125 && los && !guard.isPeeking && guard.coverTimer < 0.4) {
-          guard.state = "ALERT";
         }
       }
     }
@@ -285,21 +349,44 @@
     function draw() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+      // Patruljerute (svag)
+      ctx.beginPath();
+      waypoints.forEach((wp, i) => {
+        if (i === 0) ctx.moveTo(wp.x, wp.y);
+        else ctx.lineTo(wp.x, wp.y);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+      ctx.setLineDash([4, 6]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
       // Dækningskasse
       ctx.fillStyle = "#334155";
       ctx.fillRect(coverBox.x, coverBox.y, coverBox.w, coverBox.h);
       ctx.strokeStyle = "#64748b";
       ctx.strokeRect(coverBox.x, coverBox.y, coverBox.w, coverBox.h);
 
-      // LOS-linje
-      const los = guard.state !== "DEAD" && hasLOS(guard, player);
-      ctx.beginPath();
-      ctx.moveTo(player.x, player.y);
-      ctx.lineTo(guard.x, guard.y);
-      ctx.strokeStyle = los ? "rgba(251, 191, 36, 0.35)" : "rgba(148, 163, 184, 0.2)";
-      ctx.setLineDash([6, 6]);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      // Synskegle (FOV-sensor)
+      if (guard.state !== "DEAD") {
+        ctx.beginPath();
+        ctx.moveTo(guard.x, guard.y);
+        ctx.arc(
+          guard.x,
+          guard.y,
+          guard.viewRange,
+          guard.aimAngle - guard.fovHalf,
+          guard.aimAngle + guard.fovHalf
+        );
+        ctx.closePath();
+        ctx.fillStyle =
+          guard.state === "ALERT"
+            ? "rgba(251, 191, 36, 0.16)"
+            : guard.state === "COVER"
+            ? "rgba(249, 115, 22, 0.14)"
+            : "rgba(52, 211, 153, 0.12)";
+        ctx.fill();
+      }
 
       // Skud-tracers
       for (let i = tracers.length - 1; i >= 0; i--) {
@@ -324,6 +411,7 @@
       // Vagt
       const colors = {
         PATROL: "#34d399",
+        INVESTIGATE: "#60a5fa",
         ALERT: "#fbbf24",
         COVER: "#f97316",
         DEAD: "#ef4444"
@@ -333,16 +421,16 @@
       ctx.fillStyle = colors[guard.state] || "#e6edf3";
       ctx.fill();
 
-      // Sigteretning
+      // Blikretning
       if (guard.state !== "DEAD") {
         ctx.beginPath();
         ctx.moveTo(guard.x, guard.y);
         ctx.lineTo(
-          guard.x + Math.cos(guard.aimAngle) * 28,
-          guard.y + Math.sin(guard.aimAngle) * 28
+          guard.x + Math.cos(guard.aimAngle) * 30,
+          guard.y + Math.sin(guard.aimAngle) * 30
         );
         ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.2;
         ctx.stroke();
         ctx.lineWidth = 1;
       }
@@ -364,7 +452,7 @@
 
     canvas.addEventListener("pointerdown", (e) => {
       const p = pointerPos(e);
-      if (Math.hypot(p.x - player.x, p.y - player.y) <= player.r + 18) {
+      if (Math.hypot(p.x - player.x, p.y - player.y) <= player.r + 20) {
         player.dragging = true;
       }
     });
