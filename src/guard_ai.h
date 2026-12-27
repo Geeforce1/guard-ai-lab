@@ -1,54 +1,61 @@
-#ifndef GUARD_AI_H
-#define GUARD_AI_H
+#ifndef AI_H
+#define AI_H
 
-#include <stdbool.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef enum {
-    AI_PATROL = 0,
-    AI_INVESTIGATE,
-    AI_ALERT,
-    AI_COVER,
-    AI_DEAD
-} GuardAIState;
+    AI_STATE_PATROL = 0,
+    AI_STATE_INVESTIGATE,
+    AI_STATE_ALERT,
+    AI_STATE_COVER,
+    AI_STATE_DEAD
+} AIState;
 
 typedef struct {
-    float x, y, z;
-    float vx, vz;
-    float yaw;
-    float patrol_min_x, patrol_max_x;
-    float last_known_x, last_known_z;
-    float cover_x, cover_z;
-    float state_timer;
-    float aim_timer;
-    float fire_cooldown;
-    float reload_timer;
-    float muzzle_flash;
-    float hit_flash;
-    float fall_angle;
+    float x;
+    float y;
+    float z;
+
+    float cover_x;
+    float cover_y;
+    float cover_z;
+
     int hp;
     int max_hp;
-    int ammo;
-    int mag_size;
-    GuardAIState state;
-} GuardAI;
+    int hits;
+    int cover_hit_threshold; /* Standard: 2 hits */
 
-typedef struct {
-    float x, y, z;
-    bool crouching;
-    bool alive;
-} GuardTargetInfo;
+    float speed;
+    float aim_yaw;
 
-typedef struct {
-    float min_x, max_x, min_z, max_z;
-} GuardAABB;
+    AIState state;
 
-const char *guard_ai_state_name(GuardAIState state);
-void guard_ai_reset(GuardAI *g, float x, float y, float z, float min_x, float max_x);
-void guard_ai_hear_shot(GuardAI *g, float sx, float sz, float radius);
-void guard_ai_take_damage(GuardAI *g, int dmg, float hit_x, float hit_z);
-void guard_ai_update(GuardAI *g, float dt, float world_time,
-                     const GuardTargetInfo *player,
-                     const GuardAABB *cover_boxes, int num_cover,
-                     bool *out_fired, float *out_damage);
+    /* Cover & peek-and-fire cyklus */
+    float cover_timer;
+    float peek_timer;
+    float fire_cooldown;
+    float flinch_timer;
+    int peek_dir;     /* -1 eller +1 */
+    int is_peeking;   /* 0 eller 1 */
+} AIGuard;
 
+void ai_guard_init(AIGuard *guard, float x, float z, float cover_x, float cover_z);
+void ai_guard_reset(AIGuard *guard);
+void ai_guard_apply_damage(AIGuard *guard, int damage);
+void ai_guard_update(
+    AIGuard *guard,
+    float dt,
+    float player_x,
+    float player_z,
+    int has_los,
+    int *fired_shot
+);
+const char *ai_guard_state_name(AIState state);
+
+#ifdef __cplusplus
+}
 #endif
+
+#endif /* AI_H */
