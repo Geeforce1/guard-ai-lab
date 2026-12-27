@@ -1,1 +1,17 @@
+name: Guard AI Sandbox Test
 
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run simulation
+        run: |
+          gcc -O2 -Wall -Wextra src/guard_ai.c src/sim_test.c -lm -o sim_test
+          ./sim_test
