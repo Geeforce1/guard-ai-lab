@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Guard AI Lab - Skridt 1</title>
+  <style>
+    body {
+      margin: 0;
+      background: #10161c;
+      color: #e6edf3;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 12px;
+      gap: 10px;
+    }
+    canvas {
+      background: #18222c;
+      border: 1px solid #2e4052;
+      border-radius: 8px;
+      touch-action: none;
+      max-width: 100%;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+    }
+    button {
+      background: #233240;
+      color: #e6edf3;
+      border: 1px solid #3c5368;
+      border-radius: 6px;
+      padding: 7px 12px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <button id="btnReset">Reset</button>
+    <button id="btnShot">Varselsskud</button>
+    <span id="hud">State: PATROL | HP: 100 | Ammo: 6</span>
+  </div>
+  <canvas id="c" width="760" height="440"></canvas>
+  <div class="bar">Træk/tryk på banen for at flytte spilleren (blå). Tryk "Varselsskud" for at teste hørelse.</div>
+
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    const hud = document.getElementById("hud");
+
+    const SCALE = 14;
+    const OX = canvas.width * 0.5;
+    const OY = canvas.height * 0.85;
+
+    const cover = [{ minX: -2, maxX: 2, minZ: 8, maxZ: 10 }];
+
+    const player = { x: 0, z: 22, alive: true };
+
+    const guard = {
+      x: -6, z: 0, vx: 0, vz: 0, yaw: Math.PI * 0.5,
+      minX: -10, maxX: 10,
+      lastX: 0, lastZ: 0,
+      coverX: -6, coverZ: 0,
+      timer: 0, aim: 0, cd: 0, reload: 0,
+      hp: 100, ammo: 6, mag: 6,
+      state: "PATROL"
+    };
+
+    function toPx(x, z) {
+      return [OX + x * SCALE, OY - z * SCALE];
+    }
+
+    function segIntersectsBox(x0, z0, x1, z1, b) {
+      let dx = x1 - x0, dz = z1 - z0, t0 = 0, t1 = 1;
+      const checks = [
+        [dx, x0, b.minX, b.maxX],
+        [dz, z0, b.minZ, b.maxZ]
+      ];
+      for (const [d, p, mn, mx] of checks) {
+        if (Math.abs(d) < 1e-6) {
+          if (p < mn || p > mx) return false;
+        } else {
+          let r1 = (mn - p) / d, r2 = (mx - p) / d;
+          if (r1 > r2) [r1, r2] = [r2, r1];
+          t0 = Math.max(t0, r1);
+          t1 = Math.min(t1, r2);
+          if (t0 > t1) return false;
+        }
+      }
+      return true;
+    }
+
+    function hasLOS() {
+      return !cover.some(b => segIntersectsBox(guard.x, guard.z, player.x, player.z, b));
+    }
+
+    function inFOV(maxDist, halfFov) {
+      const dx = player.x - guard.x, dz = player.z - guard.z;
+      const d = Math.hypot(dx, dz);
+      if (d > maxDist || d < 0.001) return d <= maxDist;
+      const fx = -Math.sin(guard.yaw), fz = -Math.cos(guard.yaw);
+      const dot = Math.max(-1, Math.min(1, (fx * dx + fz * dz) / d));
+      return Math.acos(dot) <= halfFov;
+    }
+
+    function moveToward(tx, tz, speed, dt) {
+      const dx = tx - guard.x, dz = tz - guard.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.35) { guard.vx = 0; guard.vz = 0; return; }
+      const nx = dx / d, nz = dz / d;
+      guard.vx = nx * speed; guard.vz = nz * speed;
+      guard.x += guard.vx * dt; guard.z += guard.vz * dt;
+      guard.yaw = Math.atan2(-nx, -nz);
+    }
+
+    function pickCover() {
+      const b = cover[0];
+      const cx = (b.minX + b.maxX) * 0.5, cz = (b.minZ + b.maxZ) * 0.5;
+      const dx = player.x - cx, dz = player.z - cz;
+      const len = Math.hypot(dx, dz) || 1;
+      guard.coverX = cx - (dx / len) * 2.2;
+      guard.coverZ = cz - (dz / len) * 2.2;
+    }
+
+    function updateGuard(dt) {
+      if (guard.state === "DEAD") return;
+      guard.cd = Math.max(0, guard.cd - dt);
+
+      if (guard.reload > 0) {
+        guard.reload -= dt;
+        if (guard.reload <= 0) { guard.reload = 0; guard.ammo = guard.mag; }
+        return;
+      }
+
+      const sees = inFOV(28, 1.05) && hasLOS();
+      if (sees) {
+        guard.lastX = player.x; guard.lastZ = player.z;
+        guard.timer = 5.0;
+        if (guard.state !== "COVER" || guard.timer < 1.0) guard.state = "ALERT";
+      } else if (guard.timer > 0) {
+        guard.timer -= dt;
+      }
+
+      if (guard.state === "PATROL") {
+        const targetX = (guard.vx >= 0) ? guard.maxX : guard.minX;
+        if (Math.abs(guard.x - targetX) < 0.8) guard.vx = -guard.vx || -1;
+        moveToward(guard.vx >= 0 ? guard.maxX : guard.minX, guard.z, 2.8, dt);
+      } else if (guard.state === "INVESTIGATE") {
+        moveToward(guard.lastX, guard.lastZ, 3.6, dt);
+        if (guard.timer <= 0) guard.state = "PATROL";
+      } else if (guard.state === "COVER") {
+        moveToward(guard.coverX, guard.coverZ, 4.2, dt);
+        if (guard.timer <= 0) guard.state = sees ? "ALERT" : "INVESTIGATE";
+      } else if (guard.state === "ALERT") {
+        const dx = player.x - guard.x, dz = player.z - guard.z;
+        guard.yaw = Math.atan2(-dx, -dz);
+        if (sees) {
+          guard.aim += dt;
+          if (guard.ammo <= 0) guard.reload = 1.6;
+          else if (guard.aim >= 0.45 && guard.cd <= 0) {
+            guard.ammo--;
+            guard.cd = 0.95;
+          }
+        } else {
+          moveToward(guard.lastX, guard.lastZ, 3.8, dt);
+          if (guard.timer <= 0) guard.state = "PATROL";
+        }
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Dækning
+      for (const b of cover) {
+        const [x0, y1] = toPx(b.minX, b.minZ);
+        const [x1, y0] = toPx(b.maxX, b.maxZ);
+        ctx.fillStyle = "#5c6f82";
+        ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      }
+
+      // FOV-kegle
+      const [gx, gy] = toPx(guard.x, guard.z);
+      const baseAngle = Math.atan2(-Math.sin(guard.yaw), -Math.cos(guard.yaw));
+      ctx.beginPath();
+      ctx.moveTo(gx, gy);
+      ctx.arc(gx, gy, 28 * SCALE, -baseAngle - 1.05 - Math.PI * 0.5, -baseAngle + 1.05 - Math.PI * 0.5);
+      ctx.closePath();
+      ctx.fillStyle = guard.state === "ALERT" ? "rgba(240,90,70,0.18)" : "rgba(235,195,70,0.14)";
+      ctx.fill();
+
+      // Sigtelinje
+      const [px, py] = toPx(player.x, player.z);
+      ctx.beginPath();
+      ctx.moveTo(gx, gy);
+      ctx.lineTo(px, py);
+      ctx.strokeStyle = hasLOS() ? "rgba(120,230,160,0.45)" : "rgba(240,110,90,0.30)";
+      ctx.stroke();
+
+      // Vagt
+      ctx.beginPath();
+      ctx.arc(gx, gy, 10, 0, Math.PI * 2);
+      ctx.fillStyle = guard.state === "ALERT" ? "#f05a46" : guard.state === "COVER" ? "#4ea8de" : "#e9c46a";
+      ctx.fill();
+
+      // Spiller
+      ctx.beginPath();
+      ctx.arc(px, py, 10, 0, Math.PI * 2);
+      ctx.fillStyle = "#4cc9f0";
+      ctx.fill();
+
+      hud.textContent = `State: ${guard.state} | HP: ${guard.hp} | Ammo: ${guard.ammo}${guard.reload > 0 ? " (RELOAD)" : ""}`;
+    }
+
+    function setPlayerFromPointer(e) {
+      const rect = canvas.getBoundingClientRect();
+      const sx = (e.clientX - rect.left) * (canvas.width / rect.width);
+      const sy = (e.clientY - rect.top) * (canvas.height / rect.height);
+      player.x = Math.max(-22, Math.min(22, (sx - OX) / SCALE));
+      player.z = Math.max(-4, Math.min(30, (OY - sy) / SCALE));
+    }
+
+    let dragging = false;
+    canvas.addEventListener("pointerdown", e => { dragging = true; setPlayerFromPointer(e); });
+    canvas.addEventListener("pointermove", e => { if (dragging) setPlayerFromPointer(e); });
+    window.addEventListener("pointerup", () => dragging = false);
+
+    document.getElementById("btnShot").onclick = () => {
+      guard.lastX = player.x;
+      guard.lastZ = player.z;
+      guard.timer = 5.0;
+      if (guard.state === "PATROL") guard.state = "INVESTIGATE";
+    };
+
+    document.getElementById("btnReset").onclick = () => {
+      guard.x = -6; guard.z = 0; guard.vx = 0; guard.vz = 0;
+      guard.hp = 100; guard.ammo = 6; guard.reload = 0; guard.state = "PATROL";
+      player.x = 0; player.z = 22;
+    };
+
+    setInterval(() => {
+      updateGuard(1 / 30);
+      draw();
+    }, 1000 / 30);
+  </script>
+</body>
+</html>
