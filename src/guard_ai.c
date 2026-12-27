@@ -56,6 +56,46 @@ static bool has_line_of_sight(
     return true;
 }
 
+/* 1. Hjælpefunktion: skubber vagten ud af dækningskasser (AABB) */
+static void resolve_aabb_collision(
+    GuardAI *guard,
+    float radius,
+    const GuardAABB *covers,
+    int cover_count
+) {
+    for (int i = 0; i < cover_count; i++) {
+        const GuardAABB *b = &covers[i];
+        float closest_x = clampf(guard->x, b->min_x, b->max_x);
+        float closest_z = clampf(guard->z, b->min_z, b->max_z);
+        float dx = guard->x - closest_x;
+        float dz = guard->z - closest_z;
+        float dist_sq = dx * dx + dz * dz;
+
+        if (dist_sq < radius * radius) {
+            float dist = sqrtf(dist_sq);
+            if (dist > 1e-5f) {
+                float overlap = radius - dist;
+                guard->x += (dx / dist) * overlap;
+                guard->z += (dz / dist) * overlap;
+            } else {
+                float left_pen = fabsf(guard->x - b->min_x);
+                float right_pen = fabsf(b->max_x - guard->x);
+                float top_pen = fabsf(guard->z - b->min_z);
+                float bottom_pen = fabsf(b->max_z - guard->z);
+                float min_pen = left_pen;
+                if (right_pen < min_pen) min_pen = right_pen;
+                if (top_pen < min_pen) min_pen = top_pen;
+                if (bottom_pen < min_pen) min_pen = bottom_pen;
+
+                if (min_pen == left_pen) guard->x = b->min_x - radius;
+                else if (min_pen == right_pen) guard->x = b->max_x + radius;
+                else if (min_pen == top_pen) guard->z = b->min_z - radius;
+                else guard->z = b->max_z + radius;
+            }
+        }
+    }
+}
+
 static void pick_best_cover(
     GuardAI *guard,
     const GuardTargetInfo *player,
@@ -174,7 +214,6 @@ void guard_ai_take_damage(GuardAI *guard, int amount, float source_x, float sour
         return;
     }
 
-    /* 2-hits-regel: søg dækning efter andet hit */
     if (guard->hits >= 2 && guard->state != AI_COVER) {
         guard->state = AI_COVER;
         guard->cover_timer = 1.8f;
@@ -228,10 +267,7 @@ void guard_ai_update(
             guard->state = AI_ALERT;
             guard->alert_timer = 5.0f;
         }
-        return;
-    }
-
-    if (guard->state == AI_INVESTIGATE) {
+    } else if (guard->state == AI_INVESTIGATE) {
         float dx = guard->target_x - guard->x;
         float dz = guard->target_z - guard->z;
         float dist = sqrtf(dx * dx + dz * dz);
@@ -246,10 +282,7 @@ void guard_ai_update(
         } else if (guard->investigate_timer <= 0.0f) {
             guard->state = AI_PATROL;
         }
-        return;
-    }
-
-    if (guard->state == AI_ALERT) {
+    } else if (guard->state == AI_ALERT) {
         if (los && guard->ammo > 0 && guard->fire_cooldown <= 0.0f) {
             guard->ammo -= 1;
             guard->fire_cooldown = 1.0f;
@@ -261,10 +294,7 @@ void guard_ai_update(
             guard->state = AI_INVESTIGATE;
             guard->investigate_timer = 3.0f;
         }
-        return;
-    }
-
-    if (guard->state == AI_COVER) {
+    } else if (guard->state == AI_COVER) {
         if (!guard->has_cover && player) {
             pick_best_cover(guard, player, covers, cover_count);
         }
@@ -276,39 +306,41 @@ void guard_ai_update(
         if (dist > 0.6f && !guard->is_peeking) {
             guard->x += (dx / dist) * guard->speed * dt;
             guard->z += (dz / dist) * guard->speed * dt;
-            return;
-        }
-
-        guard->cover_timer -= dt;
-
-        if (!guard->is_peeking && guard->cover_timer <= 0.0f) {
-            guard->is_peeking = true;
-            guard->peek_timer = 1.25f;
-            guard->fire_cooldown = 0.25f;
-        } else if (guard->is_peeking) {
-            float target_x = clampf(guard->cover_x + (float)guard->peek_dir * 4.5f, -12.0f, 12.0f);
-            float blend = clampf(dt * 6.0f, 0.0f, 1.0f);
-            guard->x += (target_x - guard->x) * blend;
-
-            if (los && guard->ammo > 0 && guard->fire_cooldown <= 0.0f) {
-                guard->ammo -= 1;
-                guard->fire_cooldown = 0.75f;
-                if (fired) *fired = true;
-                if (damage_out) *damage_out = 15.0f;
-            }
-
-            guard->peek_timer -= dt;
-            if (guard->peek_timer <= 0.0f) {
-                guard->is_peeking = false;
-                guard->peek_dir *= -1;
-                guard->cover_timer = 2.2f;
-            }
         } else {
-            float blend = clampf(dt * 5.0f, 0.0f, 1.0f);
-            guard->x += (guard->cover_x - guard->x) * blend;
-            guard->z += (guard->cover_z - guard->z) * blend;
+            guard->cover_timer -= dt;
+
+            if (!guard->is_peeking && guard->cover_timer <= 0.0f) {
+                guard->is_peeking = true;
+                guard->peek_timer = 1.25f;
+                guard->fire_cooldown = 0.25f;
+            } else if (guard->is_peeking) {
+                float target_x = clampf(guard->cover_x + (float)guard->peek_dir * 4.5f, -12.0f, 12.0f);
+                float blend = clampf(dt * 6.0f, 0.0f, 1.0f);
+                guard->x += (target_x - guard->x) * blend;
+
+                if (los && guard->ammo > 0 && guard->fire_cooldown <= 0.0f) {
+                    guard->ammo -= 1;
+                    guard->fire_cooldown = 0.75f;
+                    if (fired) *fired = true;
+                    if (damage_out) *damage_out = 15.0f;
+                }
+
+                guard->peek_timer -= dt;
+                if (guard->peek_timer <= 0.0f) {
+                    guard->is_peeking = false;
+                    guard->peek_dir *= -1;
+                    guard->cover_timer = 2.2f;
+                }
+            } else {
+                float blend = clampf(dt * 5.0f, 0.0f, 1.0f);
+                guard->x += (guard->cover_x - guard->x) * blend;
+                guard->z += (guard->cover_z - guard->z) * blend;
+            }
         }
     }
+
+    /* 2. Kald til sidst i update, så den altid rydder op efter bevægelse */
+    resolve_aabb_collision(guard, 0.75f, covers, cover_count);
 }
 
 const char *guard_ai_state_name(GuardAIState state) {
