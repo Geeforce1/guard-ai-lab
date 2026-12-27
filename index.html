@@ -97,7 +97,7 @@
     <button id="resetBtn">Reset runde</button>
   </div>
   <p class="hint">
-    Klassisk vagt: 76° FOV-kegle (430 px) + lille nærhedssensor (55 px) + lyd-<code>INVESTIGATE</code>. <strong>2 hits</strong> (HP &le; 50) sender ham i <code>COVER</code> med <strong>peek-and-fire</strong>.
+    Klassisk vagt: 76° FOV-kegle (430 px) + nærhedssensor (55 px) + lyd-<code>INVESTIGATE</code>. Boksen blokerer nu både <strong>tracers</strong> og <strong>bevægelse</strong>. <strong>2 hits</strong> (HP &le; 50) giver <code>COVER</code> med <strong>peek-and-fire</strong>.
   </p>
 
   <script>
@@ -136,9 +136,9 @@
         wpIndex: 1,
         scanTime: 0,
         aimAngle: Math.PI,
-        fovHalf: (38 * Math.PI) / 180,   // ~76° klassisk kegle
-        viewRange: 430,                   // balanceret rækkevidde
-        senseRadius: 55,                  // klassisk nærhedszone
+        fovHalf: (38 * Math.PI) / 180,
+        viewRange: 430,
+        senseRadius: 55,
         lastSeenX: player.x,
         lastSeenY: player.y,
         investigateTimer: 0,
@@ -154,7 +154,7 @@
 
     let guard = createGuard();
 
-    function segmentIntersectsAABB(x1, y1, x2, y2, box) {
+    function segmentAABBHitT(x1, y1, x2, y2, box) {
       let t0 = 0, t1 = 1;
       const dx = x2 - x1;
       const dy = y2 - y1;
@@ -166,23 +166,65 @@
       ];
       for (const [p, q] of checks) {
         if (Math.abs(p) < 1e-6) {
-          if (q < 0) return false;
+          if (q < 0) return null;
         } else {
           const t = q / p;
           if (p < 0) {
-            if (t > t1) return false;
+            if (t > t1) return null;
             if (t > t0) t0 = t;
           } else {
-            if (t < t0) return false;
+            if (t < t0) return null;
             if (t < t1) t1 = t;
           }
         }
       }
-      return t0 <= t1;
+      return t0 <= t1 ? t0 : null;
     }
 
     function hasLOS(a, b) {
-      return !segmentIntersectsAABB(a.x, a.y, b.x, b.y, coverBox);
+      return segmentAABBHitT(a.x, a.y, b.x, b.y, coverBox) === null;
+    }
+
+    function clipSegmentToAABB(x1, y1, x2, y2, box) {
+      const t = segmentAABBHitT(x1, y1, x2, y2, box);
+      if (t === null) {
+        return { x: x2, y: y2, blocked: false };
+      }
+      return {
+        x: x1 + (x2 - x1) * t,
+        y: y1 + (y2 - y1) * t,
+        blocked: true
+      };
+    }
+
+    function resolveBoxCollision(entity, box) {
+      const closestX = Math.max(box.x, Math.min(entity.x, box.x + box.w));
+      const closestY = Math.max(box.y, Math.min(entity.y, box.y + box.h));
+      const dx = entity.x - closestX;
+      const dy = entity.y - closestY;
+      const distSq = dx * dx + dy * dy;
+
+      if (distSq < entity.r * entity.r) {
+        const dist = Math.sqrt(distSq);
+        if (dist > 1e-5) {
+          const overlap = entity.r - dist;
+          entity.x += (dx / dist) * overlap;
+          entity.y += (dy / dist) * overlap;
+        } else {
+          const leftPen = Math.abs(entity.x - box.x);
+          const rightPen = Math.abs(box.x + box.w - entity.x);
+          const topPen = Math.abs(entity.y - box.y);
+          const bottomPen = Math.abs(box.y + box.h - entity.y);
+          const minPen = Math.min(leftPen, rightPen, topPen, bottomPen);
+          if (minPen === leftPen) entity.x = box.x - entity.r;
+          else if (minPen === rightPen) entity.x = box.x + box.w + entity.r;
+          else if (minPen === topPen) entity.y = box.y - entity.r;
+          else entity.y = box.y + box.h + entity.r;
+        }
+      }
+
+      entity.x = Math.max(24, Math.min(canvas.width - 24, entity.x));
+      entity.y = Math.max(24, Math.min(canvas.height - 24, entity.y));
     }
 
     function canSeePlayer(g, p) {
@@ -198,7 +240,15 @@
     }
 
     function fireTracer(from, to) {
-      tracers.push({ x1: from.x, y1: from.y, x2: to.x, y2: to.y, life: 0.18 });
+      const hit = clipSegmentToAABB(from.x, from.y, to.x, to.y, coverBox);
+      tracers.push({
+        x1: from.x,
+        y1: from.y,
+        x2: hit.x,
+        y2: hit.y,
+        blocked: hit.blocked,
+        life: 0.18
+      });
     }
 
     function hearShot() {
@@ -357,6 +407,8 @@
           }
         }
       }
+
+      resolveBoxCollision(guard, coverBox);
     }
 
     function drawFOVCone() {
@@ -396,7 +448,6 @@
       ctx.fill();
       ctx.restore();
 
-      // Nærhedszone
       ctx.beginPath();
       ctx.arc(guard.x, guard.y, guard.senseRadius, 0, Math.PI * 2);
       ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
@@ -437,6 +488,14 @@
         ctx.lineWidth = 2.5;
         ctx.stroke();
         ctx.lineWidth = 1;
+
+        if (t.blocked) {
+          ctx.beginPath();
+          ctx.arc(t.x2, t.y2, 4.5, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(251, 146, 60, ${t.life / 0.18})`;
+          ctx.fill();
+        }
+
         t.life -= 0.016;
         if (t.life <= 0) tracers.splice(i, 1);
       }
@@ -497,6 +556,7 @@
       const p = pointerPos(e);
       player.x = Math.max(24, Math.min(canvas.width - 24, p.x));
       player.y = Math.max(24, Math.min(canvas.height - 24, p.y));
+      resolveBoxCollision(player, coverBox);
     });
     canvas.addEventListener("pointerup", () => { player.dragging = false; });
     canvas.addEventListener("pointercancel", () => { player.dragging = false; });
