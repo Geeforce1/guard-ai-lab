@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>Guard AI Lab - Skridt 1</title>
+  <title>Guard AI Lab - Skridt 2</title>
   <style>
     body {
       margin: 0;
@@ -45,10 +45,11 @@
   <div class="bar">
     <button id="btnReset">Reset</button>
     <button id="btnShot">Varselsskud</button>
+    <button id="btnHit">Skyd vagt (-35 HP)</button>
     <span id="hud">State: PATROL | HP: 100 | Ammo: 6</span>
   </div>
   <canvas id="c" width="760" height="440"></canvas>
-  <div class="bar">Træk/tryk på banen for at flytte spilleren (blå). Tryk "Varselsskud" for at teste hørelse.</div>
+  <div class="bar">Træk/tryk på banen for at flytte spilleren (blå). Prøv "Skyd vagt" to gange for at se COVER og DEAD.</div>
 
   <script>
     const canvas = document.getElementById("c");
@@ -60,15 +61,16 @@
     const OY = canvas.height * 0.85;
 
     const cover = [{ minX: -2, maxX: 2, minZ: 8, maxZ: 10 }];
-
     const player = { x: 0, z: 22, alive: true };
+
+    let tracer = null; // { x0, z0, x1, z1, ttl }
 
     const guard = {
       x: -6, z: 0, vx: 0, vz: 0, yaw: Math.PI * 0.5,
       minX: -10, maxX: 10,
       lastX: 0, lastZ: 0,
       coverX: -6, coverZ: 0,
-      timer: 0, aim: 0, cd: 0, reload: 0,
+      timer: 0, aim: 0, cd: 0, reload: 0, hitFlash: 0,
       hp: 100, ammo: 6, mag: 6,
       state: "PATROL"
     };
@@ -125,11 +127,16 @@
       const cx = (b.minX + b.maxX) * 0.5, cz = (b.minZ + b.maxZ) * 0.5;
       const dx = player.x - cx, dz = player.z - cz;
       const len = Math.hypot(dx, dz) || 1;
-      guard.coverX = cx - (dx / len) * 2.2;
-      guard.coverZ = cz - (dz / len) * 2.2;
+      guard.coverX = cx - (dx / len) * 2.4;
+      guard.coverZ = cz - (dz / len) * 2.4;
     }
 
     function updateGuard(dt) {
+      if (guard.hitFlash > 0) guard.hitFlash = Math.max(0, guard.hitFlash - dt);
+      if (tracer) {
+        tracer.ttl -= dt;
+        if (tracer.ttl <= 0) tracer = null;
+      }
       if (guard.state === "DEAD") return;
       guard.cd = Math.max(0, guard.cd - dt);
 
@@ -167,6 +174,7 @@
           else if (guard.aim >= 0.45 && guard.cd <= 0) {
             guard.ammo--;
             guard.cd = 0.95;
+            tracer = { x0: guard.x, z0: guard.z, x1: player.x, z1: player.z, ttl: 0.16 };
           }
         } else {
           moveToward(guard.lastX, guard.lastZ, 3.8, dt);
@@ -178,7 +186,6 @@
     function draw() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // Dækning
       for (const b of cover) {
         const [x0, y1] = toPx(b.minX, b.minZ);
         const [x1, y0] = toPx(b.maxX, b.maxZ);
@@ -186,31 +193,46 @@
         ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
       }
 
-      // FOV-kegle
+      if (guard.state !== "DEAD") {
+        const [gx, gy] = toPx(guard.x, guard.z);
+        const baseAngle = Math.atan2(-Math.sin(guard.yaw), -Math.cos(guard.yaw));
+        ctx.beginPath();
+        ctx.moveTo(gx, gy);
+        ctx.arc(gx, gy, 28 * SCALE, -baseAngle - 1.05 - Math.PI * 0.5, -baseAngle + 1.05 - Math.PI * 0.5);
+        ctx.closePath();
+        ctx.fillStyle = guard.state === "ALERT" ? "rgba(240,90,70,0.18)" : "rgba(235,195,70,0.14)";
+        ctx.fill();
+
+        const [px, py] = toPx(player.x, player.z);
+        ctx.beginPath();
+        ctx.moveTo(gx, gy);
+        ctx.lineTo(px, py);
+        ctx.strokeStyle = hasLOS() ? "rgba(120,230,160,0.45)" : "rgba(240,110,90,0.30)";
+        ctx.stroke();
+      }
+
+      if (tracer) {
+        const [x0, y0] = toPx(tracer.x0, tracer.z0);
+        const [x1, y1] = toPx(tracer.x1, tracer.z1);
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.strokeStyle = "#ffd166";
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
+
       const [gx, gy] = toPx(guard.x, guard.z);
-      const baseAngle = Math.atan2(-Math.sin(guard.yaw), -Math.cos(guard.yaw));
-      ctx.beginPath();
-      ctx.moveTo(gx, gy);
-      ctx.arc(gx, gy, 28 * SCALE, -baseAngle - 1.05 - Math.PI * 0.5, -baseAngle + 1.05 - Math.PI * 0.5);
-      ctx.closePath();
-      ctx.fillStyle = guard.state === "ALERT" ? "rgba(240,90,70,0.18)" : "rgba(235,195,70,0.14)";
-      ctx.fill();
-
-      // Sigtelinje
-      const [px, py] = toPx(player.x, player.z);
-      ctx.beginPath();
-      ctx.moveTo(gx, gy);
-      ctx.lineTo(px, py);
-      ctx.strokeStyle = hasLOS() ? "rgba(120,230,160,0.45)" : "rgba(240,110,90,0.30)";
-      ctx.stroke();
-
-      // Vagt
       ctx.beginPath();
       ctx.arc(gx, gy, 10, 0, Math.PI * 2);
-      ctx.fillStyle = guard.state === "ALERT" ? "#f05a46" : guard.state === "COVER" ? "#4ea8de" : "#e9c46a";
+      ctx.fillStyle = guard.hitFlash > 0 ? "#ffffff"
+        : guard.state === "DEAD" ? "#55606b"
+        : guard.state === "ALERT" ? "#f05a46"
+        : guard.state === "COVER" ? "#4ea8de" : "#e9c46a";
       ctx.fill();
 
-      // Spiller
+      const [px, py] = toPx(player.x, player.z);
       ctx.beginPath();
       ctx.arc(px, py, 10, 0, Math.PI * 2);
       ctx.fillStyle = "#4cc9f0";
@@ -233,15 +255,36 @@
     window.addEventListener("pointerup", () => dragging = false);
 
     document.getElementById("btnShot").onclick = () => {
+      if (guard.state === "DEAD") return;
       guard.lastX = player.x;
       guard.lastZ = player.z;
       guard.timer = 5.0;
       if (guard.state === "PATROL") guard.state = "INVESTIGATE";
     };
 
+    document.getElementById("btnHit").onclick = () => {
+      if (guard.state === "DEAD") return;
+      guard.hp = Math.max(0, guard.hp - 35);
+      guard.hitFlash = 0.18;
+      guard.lastX = player.x;
+      guard.lastZ = player.z;
+      if (guard.hp <= 0) {
+        guard.state = "DEAD";
+      } else if (guard.hp <= 50) {
+        pickCover();
+        guard.state = "COVER";
+        guard.timer = 3.2;
+      } else {
+        guard.state = "ALERT";
+        guard.timer = 5.0;
+      }
+    };
+
     document.getElementById("btnReset").onclick = () => {
       guard.x = -6; guard.z = 0; guard.vx = 0; guard.vz = 0;
-      guard.hp = 100; guard.ammo = 6; guard.reload = 0; guard.state = "PATROL";
+      guard.hp = 100; guard.ammo = 6; guard.reload = 0; guard.hitFlash = 0;
+      guard.state = "PATROL";
+      tracer = null;
       player.x = 0; player.z = 22;
     };
 
